@@ -1,3 +1,7 @@
+/*
+ * Output: hello_cpp
+ */
+
 #include <iostream>
 
 int main() {
