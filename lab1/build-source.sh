@@ -140,7 +140,7 @@ case "$src_dir" in
         tmp_template=/.build.XXXXXX
         ;;
     *)
-        dest=$src_dir/$output_name
+        dest=$start_dir/$output_name
         tmp_template=$src_dir/.build.XXXXXX
         ;;
 esac
