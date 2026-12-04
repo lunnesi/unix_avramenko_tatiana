@@ -1,0 +1,201 @@
+
+#include <pthread.h>
+#include <unistd.h>
+
+#include <iostream>
+#include <string>
+#include <utility>
+
+struct Event {
+    int number;
+    std::string payload;
+
+    Event(int n, std::string text)
+        : number(n), payload(std::move(text)) {}
+};
+
+
+class Monitor {
+private:
+    pthread_mutex_t mutex_ = PTHREAD_MUTEX_INITIALIZER;
+
+    pthread_cond_t event_ready_ = PTHREAD_COND_INITIALIZER;
+
+    pthread_cond_t slot_free_ = PTHREAD_COND_INITIALIZER;
+
+    Event* event_ = nullptr;
+
+    bool ready_ = false;
+
+    bool stopping_ = false;
+
+public:
+    Monitor() = default;
+
+    Monitor(const Monitor&) = delete;
+    Monitor& operator=(const Monitor&) = delete;
+
+    ~Monitor() {
+        pthread_cond_destroy(&slot_free_);
+        pthread_cond_destroy(&event_ready_);
+        pthread_mutex_destroy(&mutex_);
+    }
+
+    bool send(Event* event) {
+        pthread_mutex_lock(&mutex_);
+
+        while (ready_ && !stopping_) {
+            pthread_cond_wait(&slot_free_, &mutex_);
+        }
+
+        if (stopping_) {
+            pthread_mutex_unlock(&mutex_);
+            delete event;
+            return false;
+        }
+
+        event_ = event;
+        ready_ = true;
+
+        std::cout << "Поставщик: отправил событие №"
+                  << event_->number << " ("
+                  << event_->payload << ")" << std::endl;
+
+        pthread_cond_signal(&event_ready_);
+
+        pthread_mutex_unlock(&mutex_);
+        return true;
+    }
+
+    Event* receive() {
+        pthread_mutex_lock(&mutex_);
+
+        while (!ready_ && !stopping_) {
+            pthread_cond_wait(&event_ready_, &mutex_);
+        }
+
+        if (!ready_) {
+            pthread_mutex_unlock(&mutex_);
+            return nullptr;
+        }
+
+        Event* result = event_;
+
+        pthread_mutex_unlock(&mutex_);
+
+        return result;
+    }
+
+    void acknowledge(Event* event) {
+        pthread_mutex_lock(&mutex_);
+
+        if (event_ == event) {
+            std::cout << "Потребитель: получил и обработал событие №"
+                      << event->number << " ("
+                      << event->payload << ")" << std::endl;
+
+            event_ = nullptr;
+            ready_ = false;
+
+            pthread_cond_signal(&slot_free_);
+        }
+
+        pthread_mutex_unlock(&mutex_);
+
+        delete event;
+    }
+
+    void close() {
+        pthread_mutex_lock(&mutex_);
+
+        stopping_ = true;
+
+        pthread_cond_broadcast(&event_ready_);
+        pthread_cond_broadcast(&slot_free_);
+
+        pthread_mutex_unlock(&mutex_);
+    }
+};
+
+
+struct ThreadArgs {
+    Monitor* monitor;
+    int event_count;
+};
+
+
+
+void* producer(void* raw_args) {
+    auto* args = static_cast<ThreadArgs*>(raw_args);
+
+    for (int i = 1; i <= args->event_count; ++i) {
+
+        sleep(1);
+
+        auto* event = new Event(i, "объект класса Event");
+
+        if (!args->monitor->send(event)) {
+            break;
+        }
+    }
+
+    args->monitor->close();
+
+    return nullptr;
+}
+
+
+void process_event(const Event& event) {
+    (void)event;
+}
+
+
+void* consumer(void* raw_args) {
+    auto* args = static_cast<ThreadArgs*>(raw_args);
+
+    while (Event* event = args->monitor->receive()) {
+
+        process_event(*event);
+
+        args->monitor->acknowledge(event);
+    }
+
+    return nullptr;
+}
+
+
+int main() {
+    constexpr int EVENT_COUNT = 5;
+
+    Monitor monitor;
+    ThreadArgs args{&monitor, EVENT_COUNT};
+
+    pthread_t producer_thread;
+    pthread_t consumer_thread;
+
+    int rc = pthread_create(
+        &consumer_thread, nullptr, consumer, &args
+    );
+
+    if (rc != 0) {
+        std::cerr << "Ошибка создания consumer: " << rc << std::endl;
+        return 1;
+    }
+
+    rc = pthread_create(
+        &producer_thread, nullptr, producer, &args
+    );
+
+    if (rc != 0) {
+        std::cerr << "Ошибка создания producer: " << rc << std::endl;
+
+        monitor.close();
+        pthread_join(consumer_thread, nullptr);
+        return 1;
+    }
+
+    pthread_join(producer_thread, nullptr);
+    pthread_join(consumer_thread, nullptr);
+
+    return 0;
+}
